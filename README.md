@@ -11,3 +11,5 @@
 - Алгоритм TextRank для извлечения словосочетаний.
 - Rapid Automatic Keyword Extraction.
 - Выделение ключевых слов по tf-idf.
+
+Useful link: http://www.machinelearning.ru/wiki/images/a/a8/Mmta19-prep-colloc.pdf 
