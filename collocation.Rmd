@@ -1,0 +1,579 @@
+---
+title: Text Mining. Co-occurrence & Semantic Networks
+author: Aleksei Gorgadze
+output: html_document
+editor_options: 
+  chunk_output_type: console
+  code_folding: show
+---
+
+## Co-occurrence
+
+# Install packages
+```{r}
+#install.packages("dplyr")
+#install.packages("tidytext")
+#install.packages("stopwords")
+#install.packages("tidyr")
+#install.packages("readxl")
+#install.packages("stringr")
+#install.packages("ggplot2")
+```
+
+# Attach add-on packages
+```{r}
+library(dplyr)
+library(tidytext)
+library(stopwords)
+library(tidyr)
+library(stringr)
+library(ggplot2)
+library(readxl)
+```
+
+# Load State of the Union data:
+```{r}
+sou <- read_excel("transcripts_new.xlsx")
+```
+
+
+```{r}
+democrats <- c("Woodrow Wilson", "Franklin D. Roosevelt", "Harry
+S. Truman", "John F. Kennedy", "Lyndon B. Johnson", "Jimmy Carter",
+"William J. Clinton", "Barack Obama")
+sou.party <- sou %>%
+    filter(date > "1917-10-25") %>%
+    mutate(party = ifelse(president %in% democrats, "democrat", "republican"))
+sou.party$id <- rownames(sou.party)
+```
+
+
+```{r}
+sou.words <- sou.party %>%
+    unnest_tokens(word, text) %>%
+    filter(! word %in% stopwords("en")) %>%
+    filter(! str_detect(word, "[0-9]+"))
+```
+
+The length of each text:
+
+```{r}
+words <- tokenizers::tokenize_words(sou.party$text)
+sapply(words, length)
+```
+
+The distribution of texts length
+
+```{r}
+qplot(sou.party$date, sapply(words, length)) + geom_smooth()
+```
+
+Add parties:
+
+```{r}
+qplot(sou.party$date, sapply(words, length), color = sou.party$party)
+```
+
+## N-grams
+
+By this moment, we only used single words as units for the text
+analysis. Hence we totally ignored the information contained in the
+sequence of words in texts. This is the reason why calling vector
+representation of texts is also called a “bag of words” model. 
+
+But there is a simple method to incorporate information on word
+sequences without large changes in the tools and analytical
+procedures — *n-grams*. Basically, we need only to tokenize text in a
+bit different way, using the sets of consecutive words instead of
+single words.
+
+Let's open the function *unnest_tokens* description
+
+```{r}
+?unnest_tokens
+```
+
+**Question:** What values does the *token* argument take?
+Let's find all the biograms.
+
+```{r}
+us.bigrams <- sou.party %>% 
+  unnest_tokens(bigram, text, token = "ngrams", n = 2) %>%
+    select(id, date, president, party, bigram)
+```
+
+Let's calculate the frequency of bi-grams
+
+```{r}
+us.bigrams %>% 
+  dplyr::count(bigram, sort = TRUE)
+```
+
+Let's clean the data and calculate the frequencies
+
+```{r}
+us.bifiltered <- us.bigrams %>% 
+  separate(bigram, c("word1", "word2"), sep = " ") %>% 
+  filter(!word1 %in% stopwords("en")) %>% 
+  filter(!word2 %in% stopwords("en"))
+
+us.bifreq <- us.bifiltered %>% 
+  dplyr::count(word1, word2, sort = TRUE)
+us.bifreq
+```
+
+We can see in which contexts the words of interest are used.
+For example, the word "constitution".
+
+```{r}
+us.bifiltered %>% 
+  filter(word2 == "constitution" | word1 == "constitution") %>% 
+  dplyr::count(word1, word2, sort=TRUE) %>%
+  dplyr::select(word1, word2, n)
+```
+
+**Question:** Are there any differences in parties?
+
+```{r}
+us.bifiltered %>% 
+  filter(word1 == "constitution") %>%
+  dplyr::count(party, word2, sort=TRUE) %>%
+  group_by(party) %>%
+  slice(1:10)
+```
+
+
+## Collocations
+
+Collocations is a term that denotes pairs of words that not only stand
+togther frequently, but their appearence next to each other is above
+the mere chance. That means, there is statistically significant
+association between these words.
+
+Everything that you would (and wouldn't) like to ask about
+collocations at [collocations.de](http://collocations.de).
+
+
+### Data for collocation statistics
+
+Basically, all collocation measurements are based on comparing three
+frequencies: that of word1, word2, and their co-occurrence.
+
+Data preparation: we will count all n-grams counting all words that
+stand not farther that 5 words apart. 
+
+```{r}
+us.skipgrams = sou.party %>% 
+  unnest_tokens(skipgram, text, token = "skip_ngrams", n = 2, k = 3) %>%
+    select(id, president, party, date, skipgram)
+```
+
+Filter out empty words. 
+
+```{r}
+us.skipfiltered <- us.skipgrams %>% 
+  separate(skipgram, c("word1", "word2"), sep = " ") %>%
+  filter(!is.na(word2) & ! is.na(word1)) %>% 
+  filter(!word1 %in% stopwords("en")) %>% 
+  filter(!word2 %in% stopwords("en")) 
+```
+
+Count co-occurrence frequencies
+
+```{r}
+us.skipfreq <- us.skipfiltered %>% 
+  dplyr::count(word1, word2, sort = TRUE)
+us.skipfreq
+```
+
+Build an auxililary list of single-word (unigram) frequencies.
+
+```{r}
+us.unifreq <- sou.party %>%
+    unnest_tokens(word, text) %>%
+    filter(!word %in% stopwords("en")) %>%
+    dplyr::count(word, sort = TRUE)
+us.unifreq
+```
+
+Join unigram frequency data to skipgram frequency data. 
+
+```{r}
+us.freqjoined <- us.skipfreq %>%
+    left_join(us.unifreq, by = c("word1" = "word"), suffix = c(".xy", ".x")) %>%
+    left_join(us.unifreq, by = c("word2" = "word"), suffix = c(".xy", ".y")) %>%
+    mutate(n.y = n) %>% select(-n)
+us.freqjoined
+```
+
+### logDice
+
+An [article](https://nlp.fi.muni.cz/raslan/2008/raslan08.pdf) that motivates
+this collocation measure.  It is actually equivalent (perfectly correlated) to
+a simple Jaccard Coefficient. 
+
+A function that computes it given three frequencies.
+
+```{r}
+logDice <- function(f.xy, f.x, f.y) {
+    return(14 + log2( (2 * f.xy) / (f.x + f.y) ))
+}
+```
+
+Now we compute the logDice measure and rearrange the collocation
+candidates according to its value.
+
+```{r}
+us.logdice <- us.freqjoined %>%
+    mutate(logDice = logDice(n.xy, n.x, n.y)) %>%
+    arrange(-logDice)
+us.logdice
+```
+
+Very rare words get highest scores if they only (or mostly) occur
+together, so we may wish to filter by frequency to get more general
+matches.
+
+```{r}
+us.logdice %>%
+    filter(logDice < 12 & logDice > 10)
+
+us.logdice %>%
+    filter(n.xy > 50)
+```
+
+Words related to "constitution".
+
+```{r}
+us.logdice %>%
+    filter(word1 == "constitution"|word2 == "constitution")
+```
+
+## Explore word matching using network analysis
+
+Sophisticated multi-level relationships of joint occurrence of words 
+can be visualized and analyzed as a network.
+
+### Community detection algorithms
+
+`igraph` — one of the most popular packages for SNA in R
+
+```{r eval=FALSE}
+install.packages("igraph")
+```
+
+Here is the simplest way to generate a network from the list of 
+"edges", in our case, the pairs of words that make up the bigrams.
+
+```{r}
+library(igraph)
+us.net = us.bifiltered %>% 
+  select(word1, word2) %>% 
+  count(word1, word2, sort = TRUE) %>%
+  filter(n >= 40) %>% 
+  graph_from_data_frame()
+us.net
+```
+
+Now we can visualize the result
+
+```{r eval=FALSE}
+#install.packages("ggraph")
+```
+
+```{r}
+library(ggraph)
+set.seed(2018)
+a <- grid::arrow(type = "closed", length = unit(.15, "inches"))
+
+ggraph(us.net, layout = "fr") +
+  geom_edge_link(aes(edge_alpha = n), show.legend = FALSE,
+                 arrow = a, end_cap = circle(.07, 'inches')) +
+  geom_node_point(color = "lightblue", size = 5) +
+  geom_node_text(aes(label = name), vjust = 1, hjust = 1) +
+  theme_void()
+```
+
+Graph based on measurement of frequency and measure logDice.
+
+```{r}
+library(stringr)
+logdice500.graph <- us.logdice %>%
+  filter(!word1 == word2) %>%
+  filter(!str_detect(word1, "[0-9,.]+")) %>%
+  filter(!str_detect(word2, "[0-9,.]+")) %>%
+  arrange(desc(n.x + n.y)) %>%
+  slice(1:500) %>%
+  graph_from_data_frame(directed = FALSE)
+logdice500.graph
+```
+
+```{r}
+ggraph(logdice500.graph, layout = "fr") +
+  geom_edge_link(aes(edge_alpha = logDice), show.legend = FALSE) +
+  geom_node_point(color = "lightblue", size = 5) +
+  geom_node_label(aes(label = name), vjust = 1, hjust = 1) +
+  theme_void()
+```
+
+“government” управляет всей сетью. Что изменится без этого слова?
+“Government” manages the entire network. What would change without this word?
+
+```{r}
+logdice1500.graph <- us.logdice %>%
+  filter(!word1 == word2) %>%
+  filter(!word1 == "government" & ! word2 == "government") %>%
+  filter(!str_detect(word1, "[0-9,.]+")) %>%
+  filter(!str_detect(word2, "[0-9,.]+")) %>%
+  arrange(desc(n.x + n.y)) %>%
+  slice(1:1500) %>%
+  graph_from_data_frame(directed = FALSE)
+logdice1500.graph
+```
+
+```{r}
+ggraph(logdice1500.graph, layout = "fr") +
+  geom_edge_link(aes(edge_alpha = logDice), show.legend = FALSE) +
+  geom_node_point(color = "lightblue", size = 5) +
+  geom_node_label(aes(label = name), vjust = 1, hjust = 1) +
+  theme_void()
+```
+
+For a number of purposes, it will be interesting for us to consider a 
+network in which communication between words is observable by occurrence in one document.
+
+Clustering a network using the "walktrap community algorithm" method.
+What is his idea?
+
+```{r}
+?walktrap.community
+```
+
+```{r}
+kc.logdice <- walktrap.community(logdice1500.graph)
+```
+
+Number of Clusters:
+
+```{r}
+length(kc.logdice)
+```
+
+Cluster sizes:
+
+```{r}
+sizes(kc.logdice)
+```
+
+We transmit information about the word belonging to a particular cluster 
+in the data frame.
+
+```{r}
+logdic.df <- data.frame(cluster=kc.logdice$membership, word=kc.logdice$names)
+```
+
+What words are found in cluster 2?
+
+```{r}
+logdic.df %>%
+    filter(cluster == 2)
+```
+
+### Add clusters to our networks
+
+First we assign cluster numbers
+
+```{r}
+V(logdice1500.graph)$cluster <- as.character(logdic.df$cluster[match(V(logdice1500.graph)$name, logdic.df$word)])
+```
+
+We use logDice values as weights for the edges.
+
+```{r}
+ggraph(logdice1500.graph, layout = "fr") +
+  geom_edge_link(aes(edge_alpha = logDice), show.legend = FALSE) +
+  geom_node_point(aes(color = cluster), size = 5) +
+  geom_node_text(aes(label = name), repel = TRUE, size = 2) +
+  theme_void()
+```
+
+
+
+
+**The task**:
+
+1.  Choose a word to compare between Republicans and Democrats.  
+    Build collocation networks based on LogDice measure. Visualize 
+    networks and write interpretation (1 point).  
+    
+```{r}
+logdice_ <- function(data, party_name, word = "americans", top_n = 8) {
+  bigrams <- data %>%
+    filter(party == party_name) %>%
+    unnest_tokens(bigram, text, token = "ngrams", n = 2) %>%
+    separate(bigram, into = c("word1", "word2"), sep = " ") %>%
+    filter(!word1 %in% stopwords("en"), !word2 %in% stopwords("en")) %>%
+    filter(word1 == word | word2 == word) %>%
+    count(word1, word2, name = "f_xy")
+  
+  unigrams <- data %>%
+    filter(party == party_name) %>%
+    unnest_tokens(word, text) %>%
+    filter(!word %in% stopwords("en")) %>%
+    count(word)
+  
+  bigrams <- bigrams %>%
+    left_join(unigrams, by = c("word1" = "word")) %>%
+    rename(f_x = n) %>%
+    left_join(unigrams, by = c("word2" = "word")) %>%
+    rename(f_y = n) %>%
+    mutate(logDice = logDice(f_xy, f_x, f_y)) %>%
+    arrange(desc(logDice)) %>%
+    slice(1:top_n) %>%
+    mutate(party = party_name)
+  
+  return(bigrams)
+}
+
+dem_log <- logdice_(sou.party, "democrat")
+rep_log <- logdice_(sou.party, "republican")
+all <- bind_rows(dem_log, rep_log)
+
+nodes <- data.frame(name = unique(c(all$word1, all$word2))) %>%
+  mutate(type = ifelse(name == "americans", "center", "collocate"),
+         size = ifelse(name == "americans", 15, 8)) %>%
+  left_join(all %>% select(word1, party), by = c("name" = "word1")) %>%
+  group_by(name, type, size) %>%
+  summarise(party = paste(unique(party), collapse = ","), .groups = "drop") %>%
+  mutate(node_color = case_when(
+    type == "center" ~ "darkorange",
+    str_detect(party, "democrat") & str_detect(party, "republican") ~ "brown",
+    str_detect(party, "democrat") ~ "purple",
+    str_detect(party, "republican") ~ "darkred",
+    TRUE ~ "grey"
+  ))
+net <- graph_from_data_frame(all, vertices = nodes, directed = FALSE)
+
+set.seed(123)
+ggraph(net, layout = "fr") +
+  geom_edge_link(aes(color = party, alpha = logDice), width = 1.5) +
+  geom_node_point(aes(size = size, fill = node_color), shape = 21, show.legend = FALSE) +
+  geom_node_text(aes(label = name), repel = TRUE, size = 4.5, fontface = "bold") +
+  scale_edge_color_manual(values = c("democrat" = "purple", "republican" = "darkred")) +
+  scale_fill_identity() +
+  labs(title = "Americans") +
+  theme_void() +
+  theme(plot.title = element_text(hjust = 0.5))
+
+```
+
+На графике показано, с какими словами чаще всего употребляется слово "americans". Демократы чаще используют такие выражения, как working americans, feel americans, individual americans. Они делают акцент на чувствах, правах и жизни обычных людей. Республиканцы чаще говорят young americans, older americans, many americans, fellow americans - они подчеркивают возраст, количество и принадлежность к нации. Демократы говорят об опыте отдельных людей, а республиканцы говорят о народе в целом.
+
+2.  Create a function to count collocations in *Jaccard Coefficient* (1 point).
+
+
+```{r}
+calc_jaccard <- function(df) {
+  sg <- df %>%
+    unnest_tokens(sg_pair, text, token = "skip_ngrams", n = 2, k = 3)
+  
+  sg_filt <- sg %>%
+    separate(sg_pair, into = c("w1", "w2"), sep = " ") %>%
+    filter(!is.na(w1), !is.na(w2)) %>%
+    filter(!w1 %in% stopwords("en"), !w2 %in% stopwords("en"))
+  
+  cooc_freq <- sg_filt %>%
+    count(w1, w2, sort = TRUE, name = "cooc")
+  
+  uni_freq <- df %>%
+    unnest_tokens(w, text) %>%
+    filter(!w %in% stopwords("en")) %>%
+    count(w, sort = TRUE, name = "freq")
+  
+  freq_join <- cooc_freq %>%
+    left_join(uni_freq, by = c("w1" = "w")) %>%
+    rename(f1 = freq) %>%
+    left_join(uni_freq, by = c("w2" = "w")) %>%
+    rename(f2 = freq)
+  
+  result <- freq_join %>%
+    mutate(jaccard = cooc / (f1 + f2 - cooc)) %>%
+    arrange(desc(jaccard))
+  
+  return(result)
+}
+```
+
+
+
+
+```{r}
+# Пакеты
+library(quanteda)
+library(quanteda.textstats)  # <-- здесь есть textstat_simil / textstat_dist
+library(tidyverse)
+
+# Для примера берем тексты из корпуса quanteda
+corp <- corpus(sou.party, text_field = "text")
+
+# Токенизация и DFM
+toks <- tokens(corp, remove_punct = TRUE, remove_numbers = TRUE) %>%
+  tokens_tolower() %>%
+  tokens_remove(stopwords("en"))
+dtm <- dfm(toks)
+
+# (опционально) TF-IDF для лучшей сравнимости документов
+dtm_tfidf <- dfm_tfidf(dtm)
+
+# --- 4.1 Косинусное сходство (рекомендуемая мера для текстов) ---
+# margin = "documents" — считаем похожесть между документами
+sim_cosine <- textstat_simil(dtm_tfidf, method = "cosine", margin = "documents")
+sim_cosine_mat <- as.matrix(sim_cosine)
+sim_cosine_mat[1:5, 1:5]
+
+# --- 4.2 Jaccard similarity (множественная схожесть по наборам слов) ---
+# Лучше применять к бинаризованной DFM (есть/нет слова), иначе частоты «мешают»
+dtm_bin <- dfm_weight(dtm, scheme = "boolean")
+sim_jaccard <- textstat_simil(dtm_bin, method = "jaccard", margin = "documents")
+sim_jaccard_mat <- as.matrix(sim_jaccard)
+sim_jaccard_mat[1:5, 1:5]
+
+# --- 4.3 Евклидово расстояние (реже полезно для разреженных текстов) ---
+dist_euclidean <- textstat_dist(dtm_tfidf, method = "euclidean", margin = "documents")
+dist_euclidean_mat <- as.matrix(dist_euclidean)
+dist_euclidean_mat[1:5, 1:5]
+
+# --- 4.4 Визуализация через MDS (на основе косинусного сходства) ---
+# Преобразуем сходство в расстояние: D = 1 - S
+dist_from_cosine <- as.dist(1 - sim_cosine_mat)
+mds <- cmdscale(dist_from_cosine, k = 2)
+plot(mds, col = "blue", pch = 19,
+     main = "Документы в семантическом пространстве (MDS, cosine→distance)")
+text(mds, labels = rownames(sim_cosine_mat), pos = 3, cex = 0.7)
+
+# --- 4.5 PCA по TF-IDF матрице ---
+pca <- prcomp(as.matrix(dtm_tfidf), scale. = TRUE)
+plot(pca$x[,1], pca$x[,2], col = "red", pch = 19,
+     main = "Документы: PCA по TF-IDF",
+     xlab = "PC1", ylab = "PC2")
+text(pca$x[,1], pca$x[,2], labels = docnames(dtm_tfidf), pos = 3, cex = 0.7)
+
+
+# 4.6 Тепловая карта сходства (heatmap)
+heatmap(sim_cosine_mat)
+
+d<-as.matrix(sim_cosine_mat)
+d[upper.tri(d)] <- NA
+diag(d)=NA
+d[1:5, 1:5]
+
+library("reshape2")
+# абстракты:
+y <- melt(d)
+colnames(y) <- c("Source","Target", "Weight")
+# yw<-y[order(y$Weight, decreasing=TRUE),]
+write.csv(y, "graph_ito_conf.csv")
+
+```
+
+
